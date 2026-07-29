@@ -1,12 +1,14 @@
 package com.glaps12.ecommerce.controller;
 
 import com.glaps12.ecommerce.dao.AddressRepository;
-import com.glaps12.ecommerce.dao.UserRepository;
 import com.glaps12.ecommerce.dto.AddressDto;
 import com.glaps12.ecommerce.entity.Address;
 import com.glaps12.ecommerce.entity.User;
+import com.glaps12.ecommerce.service.CurrentUserService;
+import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
@@ -17,27 +19,21 @@ import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/api/addresses")
-@CrossOrigin(origins = "http://localhost:4200")
 public class AddressController {
 
     private final AddressRepository addressRepository;
-    private final UserRepository userRepository;
+    private final CurrentUserService currentUserService;
 
-    public AddressController(AddressRepository addressRepository, UserRepository userRepository) {
+    public AddressController(AddressRepository addressRepository, CurrentUserService currentUserService) {
         this.addressRepository = addressRepository;
-        this.userRepository = userRepository;
+        this.currentUserService = currentUserService;
     }
 
     @GetMapping
-    public ResponseEntity<?> getAddresses(@RequestParam String email) {
-        Optional<User> optionalUser = userRepository.findByEmail(email);
-        if (optionalUser.isEmpty()) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                    .body(Map.of("success", false, "message", "User not found."));
-        }
-
+    public ResponseEntity<?> getAddresses(Authentication authentication) {
+        User user = currentUserService.requireUser(authentication);
         List<AddressDto> addresses = addressRepository
-                .findByUserIdOrderByDateCreatedDesc(optionalUser.get().getId())
+                .findByUserIdOrderByDateCreatedDesc(user.getId())
                 .stream()
                 .map(this::toDto)
                 .collect(Collectors.toList());
@@ -47,15 +43,12 @@ public class AddressController {
 
     @PostMapping
     @Transactional
-    public ResponseEntity<?> createAddress(@RequestParam String email, @RequestBody AddressDto dto) {
-        Optional<User> optionalUser = userRepository.findByEmail(email);
-        if (optionalUser.isEmpty()) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                    .body(Map.of("success", false, "message", "User not found."));
-        }
-
+    public ResponseEntity<?> createAddress(
+            Authentication authentication,
+            @Valid @RequestBody AddressDto dto) {
+        User user = currentUserService.requireUser(authentication);
         Address address = new Address();
-        address.setUser(optionalUser.get());
+        address.setUser(user);
         mapDtoToEntity(dto, address);
         addressRepository.save(address);
 
@@ -64,15 +57,13 @@ public class AddressController {
 
     @PutMapping("/{id}")
     @Transactional
-    public ResponseEntity<?> updateAddress(@PathVariable Long id, @RequestParam String email, @RequestBody AddressDto dto) {
-        Optional<User> optionalUser = userRepository.findByEmail(email);
-        if (optionalUser.isEmpty()) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                    .body(Map.of("success", false, "message", "User not found."));
-        }
-
-        Optional<Address> optionalAddress = addressRepository.findById(id);
-        if (optionalAddress.isEmpty() || !optionalAddress.get().getUser().getId().equals(optionalUser.get().getId())) {
+    public ResponseEntity<?> updateAddress(
+            @PathVariable Long id,
+            Authentication authentication,
+            @Valid @RequestBody AddressDto dto) {
+        User user = currentUserService.requireUser(authentication);
+        Optional<Address> optionalAddress = addressRepository.findByIdAndUserId(id, user.getId());
+        if (optionalAddress.isEmpty()) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND)
                     .body(Map.of("success", false, "message", "Address not found."));
         }
@@ -86,15 +77,10 @@ public class AddressController {
 
     @DeleteMapping("/{id}")
     @Transactional
-    public ResponseEntity<?> deleteAddress(@PathVariable Long id, @RequestParam String email) {
-        Optional<User> optionalUser = userRepository.findByEmail(email);
-        if (optionalUser.isEmpty()) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                    .body(Map.of("success", false, "message", "User not found."));
-        }
-
-        Optional<Address> optionalAddress = addressRepository.findById(id);
-        if (optionalAddress.isEmpty() || !optionalAddress.get().getUser().getId().equals(optionalUser.get().getId())) {
+    public ResponseEntity<?> deleteAddress(@PathVariable Long id, Authentication authentication) {
+        User user = currentUserService.requireUser(authentication);
+        Optional<Address> optionalAddress = addressRepository.findByIdAndUserId(id, user.getId());
+        if (optionalAddress.isEmpty()) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND)
                     .body(Map.of("success", false, "message", "Address not found."));
         }

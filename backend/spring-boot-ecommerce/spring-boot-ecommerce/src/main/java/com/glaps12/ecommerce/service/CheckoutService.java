@@ -36,28 +36,38 @@ public class CheckoutService {
             return errorResponse(cardValidationError);
         }
 
-        // 2. Resolve user (nullable for guest)
-        User user = null;
-        if (email != null && !email.isBlank()) {
-            Optional<User> optionalUser = userRepository.findByEmail(email);
-            if (optionalUser.isPresent()) {
-                user = optionalUser.get();
+        // Checkout is authenticated; never trust an email supplied by the client.
+        User user = userRepository.findByEmail(email)
+                .orElseThrow(() -> new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.UNAUTHORIZED, "Authenticated user no longer exists."));
+
+        // Resolve and validate cart before creating any address/order records.
+        Cart cart = cartRepository.findByUserId(user.getId())
+                .filter(existingCart -> !existingCart.getCartItems().isEmpty())
+                .orElse(null);
+        if (cart == null) {
+            return errorResponse("Your cart is empty.");
+        }
+        List<CartItemEntity> cartItems = cart.getCartItems();
+        for (CartItemEntity cartItem : cartItems) {
+            Product product = cartItem.getProduct();
+            if (!product.isActive() || product.getUnitsInStock() < cartItem.getQuantity()) {
+                return errorResponse("A product is unavailable or does not have enough stock.");
             }
         }
 
-        // 3. Resolve shipping address
+        // Resolve shipping address.
         Address shippingAddress;
-        if (request.getAddressId() != null && user != null) {
-            // Logged-in user choosing existing address
-            Optional<Address> optionalAddress = addressRepository.findById(request.getAddressId());
+        if (request.getAddressId() != null) {
+            Optional<Address> optionalAddress =
+                    addressRepository.findByIdAndUserId(request.getAddressId(), user.getId());
             if (optionalAddress.isEmpty()) {
                 return errorResponse("Shipping address not found.");
             }
             shippingAddress = optionalAddress.get();
         } else if (request.getInlineAddress() != null) {
-            // Guest or new address
             shippingAddress = new Address();
-            if (user != null) {
+            if (request.isSaveAddress()) {
                 shippingAddress.setUser(user);
             }
             mapInlineAddress(request.getInlineAddress(), shippingAddress);
@@ -66,27 +76,14 @@ public class CheckoutService {
             return errorResponse("No shipping address provided.");
         }
 
-        // 4. Get cart items
-        List<CartItemEntity> cartItems;
-        Cart cart = null;
-        if (user != null) {
-            Optional<Cart> optionalCart = cartRepository.findByUserId(user.getId());
-            if (optionalCart.isEmpty() || optionalCart.get().getCartItems().isEmpty()) {
-                return errorResponse("Your cart is empty.");
-            }
-            cart = optionalCart.get();
-            cartItems = cart.getCartItems();
-        } else {
-            return errorResponse("Cart data is required. Please add items to your cart.");
-        }
-
-        // 5. Build order
+        // Build order
         Order order = new Order();
         order.setOrderTrackingNumber(UUID.randomUUID().toString());
         order.setUser(user);
-        order.setGuestEmail(request.getGuestEmail());
+        order.setGuestEmail(null);
         order.setShippingAddress(shippingAddress);
-        order.setCardLastFour(request.getCardNumber().substring(request.getCardNumber().length() - 4));
+        String normalizedCardNumber = request.getCardNumber().replaceAll("[\\s-]", "");
+        order.setCardLastFour(normalizedCardNumber.substring(normalizedCardNumber.length() - 4));
         order.setStatus(Order.OrderStatus.PROCESSING);
 
         BigDecimal totalPrice = BigDecimal.ZERO;
@@ -106,19 +103,18 @@ public class CheckoutService {
 
             totalPrice = totalPrice.add(product.getUnitPrice().multiply(BigDecimal.valueOf(ci.getQuantity())));
             totalQuantity += ci.getQuantity();
+            product.setUnitsInStock(product.getUnitsInStock() - ci.getQuantity());
         }
 
         order.setTotalPrice(totalPrice);
         order.setTotalQuantity(totalQuantity);
         orderRepository.save(order);
 
-        // 6. Clear the cart
-        if (cart != null) {
-            cart.getCartItems().clear();
-            cartRepository.save(cart);
-        }
+        // Clear the cart after a successful order.
+        cart.getCartItems().clear();
+        cartRepository.save(cart);
 
-        // 7. Build response
+        // Build response
         OrderResponse response = new OrderResponse();
         response.setSuccess(true);
         response.setMessage("Order placed successfully!");
