@@ -10,7 +10,9 @@
 - **Optional fast sanity** (when you changed only wiring/config): `.\mvnw.cmd -DskipTests package`
 
 ## Repo-specific conventions
-- **Local DB expectation**: default config points at local MySQL `full-stack-ecommerce` with user/pass `ecommerceapp` in `src/main/resources/application.properties`. Treat these as **dev defaults**; do not introduce real credentials into git.
+- **Local DB expectation**: default config points at local MySQL `full-stack-ecommerce`; credentials come from environment variables or the gitignored `application-local.properties`.
+- **Authentication**: private APIs use opaque bearer tokens. Only token hashes are stored in the database; controllers must resolve the authenticated user rather than accepting an email identity from request parameters.
+- **Private repositories**: repositories containing user, cart, address, order, or wishlist data must remain `@RepositoryRestResource(exported = false)`.
 
 ## Important locations (only non-obvious)
 - **Spring Data REST exposure + ID exposure**: `src/main/java/com/glaps12/ecommerce/config/MyDataRestConfig.java`

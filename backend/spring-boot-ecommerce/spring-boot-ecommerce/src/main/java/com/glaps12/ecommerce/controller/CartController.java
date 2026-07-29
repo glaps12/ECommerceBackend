@@ -2,14 +2,16 @@ package com.glaps12.ecommerce.controller;
 
 import com.glaps12.ecommerce.dao.CartRepository;
 import com.glaps12.ecommerce.dao.ProductRepository;
-import com.glaps12.ecommerce.dao.UserRepository;
 import com.glaps12.ecommerce.dto.CartSyncRequest;
 import com.glaps12.ecommerce.entity.Cart;
 import com.glaps12.ecommerce.entity.CartItemEntity;
 import com.glaps12.ecommerce.entity.Product;
 import com.glaps12.ecommerce.entity.User;
+import com.glaps12.ecommerce.service.CurrentUserService;
+import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
@@ -18,28 +20,25 @@ import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/api/cart")
-@CrossOrigin(origins = "http://localhost:4200")
 public class CartController {
 
     private final CartRepository cartRepository;
-    private final UserRepository userRepository;
     private final ProductRepository productRepository;
+    private final CurrentUserService currentUserService;
 
-    public CartController(CartRepository cartRepository, UserRepository userRepository, ProductRepository productRepository) {
+    public CartController(
+            CartRepository cartRepository,
+            ProductRepository productRepository,
+            CurrentUserService currentUserService) {
         this.cartRepository = cartRepository;
-        this.userRepository = userRepository;
         this.productRepository = productRepository;
+        this.currentUserService = currentUserService;
     }
 
     @GetMapping
-    public ResponseEntity<?> getCart(@RequestParam String email) {
-        Optional<User> optionalUser = userRepository.findByEmail(email);
-        if (optionalUser.isEmpty()) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                    .body(Map.of("success", false, "message", "User not found."));
-        }
-
-        Optional<Cart> optionalCart = cartRepository.findByUserId(optionalUser.get().getId());
+    public ResponseEntity<?> getCart(Authentication authentication) {
+        User user = currentUserService.requireUser(authentication);
+        Optional<Cart> optionalCart = cartRepository.findByUserId(user.getId());
         if (optionalCart.isEmpty() || optionalCart.get().getCartItems().isEmpty()) {
             return ResponseEntity.ok(Map.of("items", List.of()));
         }
@@ -53,6 +52,7 @@ public class CartController {
                     item.put("name", ci.getProduct().getName());
                     item.put("unitPrice", ci.getProduct().getUnitPrice());
                     item.put("imageUrl", ci.getProduct().getImageUrl());
+                    item.put("unitsInStock", ci.getProduct().getUnitsInStock());
                     return item;
                 })
                 .collect(Collectors.toList());
@@ -62,14 +62,10 @@ public class CartController {
 
     @PostMapping("/sync")
     @Transactional
-    public ResponseEntity<?> syncCart(@RequestParam String email, @RequestBody CartSyncRequest request) {
-        Optional<User> optionalUser = userRepository.findByEmail(email);
-        if (optionalUser.isEmpty()) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                    .body(Map.of("success", false, "message", "User not found."));
-        }
-
-        User user = optionalUser.get();
+    public ResponseEntity<?> syncCart(
+            Authentication authentication,
+            @Valid @RequestBody CartSyncRequest request) {
+        User user = currentUserService.requireUser(authentication);
         Cart cart = cartRepository.findByUserId(user.getId())
                 .orElseGet(() -> {
                     Cart newCart = new Cart();
@@ -82,15 +78,27 @@ public class CartController {
 
         // Add new items from request
         if (request.getItems() != null) {
+            Map<Long, Integer> quantitiesByProduct = new LinkedHashMap<>();
             for (CartSyncRequest.CartItemDto itemDto : request.getItems()) {
-                Optional<Product> optionalProduct = productRepository.findById(itemDto.getProductId());
-                if (optionalProduct.isPresent() && itemDto.getQuantity() > 0) {
-                    CartItemEntity cartItem = new CartItemEntity();
-                    cartItem.setCart(cart);
-                    cartItem.setProduct(optionalProduct.get());
-                    cartItem.setQuantity(itemDto.getQuantity());
-                    cart.getCartItems().add(cartItem);
+                quantitiesByProduct.merge(itemDto.getProductId(), itemDto.getQuantity(), Integer::sum);
+            }
+
+            for (Map.Entry<Long, Integer> entry : quantitiesByProduct.entrySet()) {
+                Product product = productRepository.findById(entry.getKey())
+                        .filter(Product::isActive)
+                        .orElseThrow(() -> new org.springframework.web.server.ResponseStatusException(
+                                HttpStatus.BAD_REQUEST, "A product in the cart is unavailable."));
+                int quantity = entry.getValue();
+                if (quantity > 99 || quantity > product.getUnitsInStock()) {
+                    throw new org.springframework.web.server.ResponseStatusException(
+                            HttpStatus.BAD_REQUEST, "Requested quantity exceeds available stock.");
                 }
+
+                CartItemEntity cartItem = new CartItemEntity();
+                cartItem.setCart(cart);
+                cartItem.setProduct(product);
+                cartItem.setQuantity(quantity);
+                cart.getCartItems().add(cartItem);
             }
         }
 
@@ -100,14 +108,9 @@ public class CartController {
 
     @DeleteMapping("/clear")
     @Transactional
-    public ResponseEntity<?> clearCart(@RequestParam String email) {
-        Optional<User> optionalUser = userRepository.findByEmail(email);
-        if (optionalUser.isEmpty()) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                    .body(Map.of("success", false, "message", "User not found."));
-        }
-
-        Optional<Cart> optionalCart = cartRepository.findByUserId(optionalUser.get().getId());
+    public ResponseEntity<?> clearCart(Authentication authentication) {
+        User user = currentUserService.requireUser(authentication);
+        Optional<Cart> optionalCart = cartRepository.findByUserId(user.getId());
         if (optionalCart.isPresent()) {
             Cart cart = optionalCart.get();
             cart.getCartItems().clear();
