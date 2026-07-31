@@ -35,6 +35,7 @@ public class AuthController {
     private final SecureRandom secureRandom = new SecureRandom();
     private final java.time.Duration verificationCodeTtl;
     private final java.time.Duration loginLockDuration;
+    private final boolean exposeVerificationCode;
 
     public AuthController(
             UserRepository userRepository,
@@ -45,7 +46,9 @@ public class AuthController {
             @org.springframework.beans.factory.annotation.Value(
                     "${app.auth.verification-code-ttl:PT10M}") java.time.Duration verificationCodeTtl,
             @org.springframework.beans.factory.annotation.Value(
-                    "${app.auth.login-lock-duration:PT15M}") java.time.Duration loginLockDuration) {
+                    "${app.auth.login-lock-duration:PT15M}") java.time.Duration loginLockDuration,
+            @org.springframework.beans.factory.annotation.Value(
+                    "${app.auth.expose-verification-code:false}") boolean exposeVerificationCode) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.emailService = emailService;
@@ -53,6 +56,7 @@ public class AuthController {
         this.currentUserService = currentUserService;
         this.verificationCodeTtl = verificationCodeTtl;
         this.loginLockDuration = loginLockDuration;
+        this.exposeVerificationCode = exposeVerificationCode;
     }
 
     @PostMapping("/signup")
@@ -80,11 +84,19 @@ public class AuthController {
         user.setVerificationAttempts(0);
 
         userRepository.save(user);
-        emailService.sendVerificationEmail(user.getEmail(), code);
+        try {
+            emailService.sendVerificationEmail(user.getEmail(), code);
+        } catch (EmailService.EmailDeliveryException exception) {
+            return ResponseEntity
+                    .status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(new AuthResponse(false,
+                            "Account was created, but the verification email could not be sent. Please try resending the code.",
+                            user.getEmail(), null, null, null, null));
+        }
 
         return ResponseEntity
                 .status(HttpStatus.CREATED)
-                .body(new AuthResponse(true, "Please check your email for the verification code.", user.getEmail(),
+                .body(new AuthResponse(true, verificationMessage("Verification code created.", code), user.getEmail(),
                         null, null, null, null));
     }
 
@@ -180,6 +192,40 @@ public class AuthController {
         return ResponseEntity.ok(toAuthResponse(true, "Email verified successfully.", user, null, null));
     }
 
+    @PostMapping("/resend-verification")
+    public ResponseEntity<AuthResponse> resendVerification(
+            @Valid @RequestBody com.glaps12.ecommerce.dto.ResendVerificationRequest request) {
+        Optional<User> optionalUser = userRepository.findByEmail(normalizeEmail(request.getEmail()));
+
+        if (optionalUser.isEmpty() || optionalUser.get().isEnabled()) {
+            // Keep this response deliberately generic to avoid revealing registered addresses.
+            return ResponseEntity.ok(new AuthResponse(true,
+                    "If this email is awaiting verification, a new code has been sent.",
+                    null, null, null, null, null));
+        }
+
+        User user = optionalUser.get();
+        String code = generateVerificationCode();
+        user.setVerificationCode(passwordEncoder.encode(code));
+        user.setVerificationCodeExpiresAt(Instant.now().plus(verificationCodeTtl));
+        user.setVerificationAttempts(0);
+        userRepository.save(user);
+
+        try {
+            emailService.sendVerificationEmail(user.getEmail(), code);
+        } catch (EmailService.EmailDeliveryException exception) {
+            return ResponseEntity
+                    .status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(new AuthResponse(false,
+                            "Verification email could not be sent. Please try again later.",
+                            null, null, null, null, null));
+        }
+
+        return ResponseEntity.ok(new AuthResponse(true,
+                verificationMessage("A new verification code was created.", code),
+                null, null, null, null, null));
+    }
+
     @GetMapping("/profile")
     public ResponseEntity<AuthResponse> getProfile(Authentication authentication) {
         User user = currentUserService.requireUser(authentication);
@@ -259,6 +305,10 @@ public class AuthController {
 
     private String generateVerificationCode() {
         return String.format("%06d", secureRandom.nextInt(1_000_000));
+    }
+
+    private String verificationMessage(String message, String code) {
+        return exposeVerificationCode ? message + " Demo code: " + code : message;
     }
 
     private void registerFailedLogin(User user) {
