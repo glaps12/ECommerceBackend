@@ -50,6 +50,7 @@ public class SecurityConfig {
                                 "/api/auth/signup",
                                 "/api/auth/login",
                                 "/api/auth/verify-email",
+                                "/api/auth/resend-verification",
                                 "/actuator/health",
                                 "/error").permitAll()
                         .requestMatchers(org.springframework.http.HttpMethod.GET,

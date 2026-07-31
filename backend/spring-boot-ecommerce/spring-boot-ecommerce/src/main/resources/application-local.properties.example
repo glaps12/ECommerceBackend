@@ -4,3 +4,15 @@ spring.datasource.username=YOUR_DB_USER
 spring.datasource.password=YOUR_DB_PASSWORD
 spring.jpa.hibernate.ddl-auto=update
 app.email.log-verification-code=true
+app.auth.expose-verification-code=true
+
+# Real verification email example (Gmail SMTP; use an app password, never your normal password):
+# spring.mail.host=smtp.gmail.com
+# spring.mail.port=587
+# spring.mail.username=you@example.com
+# spring.mail.password=YOUR_APP_PASSWORD
+# spring.mail.properties.mail.smtp.auth=true
+# spring.mail.properties.mail.smtp.starttls.enable=true
+# spring.mail.properties.mail.smtp.starttls.required=true
+# app.email.from=you@example.com
+# app.email.log-verification-code=false
